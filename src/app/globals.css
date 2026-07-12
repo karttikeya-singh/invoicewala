@@ -1,0 +1,19 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+/*
+ * InvoiceWala is a light-themed product. We intentionally lock the base
+ * palette to light so a browser/OS dark-mode preference can't turn the page
+ * background black (which made dark headings unreadable). Individual surfaces
+ * still set their own colors via Tailwind utilities.
+ */
+html,
+body {
+  background-color: #f8fafc; /* slate-50 */
+  color: #0f172a; /* slate-900 */
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}

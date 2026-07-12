@@ -1,0 +1,261 @@
+// Prisma 7 schema — uses the new `prisma-client` generator + driver adapters.
+// Datasource URL is configured in prisma.config.ts (Prisma 7 convention).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum BusinessType {
+  SOLE_PROP
+  PARTNERSHIP
+  LLP
+  PVT_LTD
+  OPC
+  HUF
+  OTHER
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  VIEWED
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  VOID
+}
+
+enum PaymentMethod {
+  RAZORPAY
+  UPI
+  BANK_TRANSFER
+  CASH
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+// ---------------------------------------------------------------------------
+// Core models
+// All monetary amounts are stored as INTEGER PAISE (₹1 = 100 paise) to avoid
+// floating-point rounding errors.
+// ---------------------------------------------------------------------------
+
+model Business {
+  id          String       @id @default(cuid())
+  clerkUserId String       @unique // 1 Clerk user == 1 Business
+
+  tradingName  String
+  legalName    String
+  businessType BusinessType @default(SOLE_PROP)
+  gstin        String? // 15-char GST identification number (optional)
+  pan          String? // 10-char PAN
+
+  // Registered address
+  addressLine1 String
+  addressLine2 String?
+  city         String
+  state        String // human-readable state name
+  stateCode    String // 2-digit GST state code (place of supply of the seller)
+  pincode      String
+  country      String  @default("India")
+
+  contactEmail String
+  contactPhone String?
+  website      String?
+  logoUrl      String?
+
+  // Invoice defaults
+  defaultCurrency         String  @default("INR")
+  invoicePrefix           String  @default("INV-")
+  nextInvoiceNumber       Int     @default(1)
+  defaultPaymentTermsDays Int     @default(15)
+  defaultNotes            String?
+  defaultTerms            String?
+
+  onboardingComplete Boolean @default(false)
+
+  bankAccounts BankAccount[]
+  customers    Customer[]
+  items        Item[]
+  invoices     Invoice[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model BankAccount {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  accountHolderName String
+  accountNumber     String
+  ifsc              String
+  bankName          String
+  branch            String?
+  accountType       String? // Savings / Current
+  upiVpa            String? // e.g. merchant@upi
+  isDefault         Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([businessId])
+}
+
+model Customer {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  name  String
+  email String?
+  phone String?
+
+  billingAddressLine1 String?
+  billingAddressLine2 String?
+  billingCity         String?
+  billingState        String?
+  billingStateCode    String? // 2-digit GST state code == place of supply
+  billingPincode      String?
+  billingCountry      String? @default("India")
+
+  gstin String?
+  notes String?
+
+  invoices Invoice[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([businessId])
+}
+
+model Item {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  name        String
+  description String?
+  hsnSacCode  String? // HSN (goods) or SAC (services) code
+  unitPrice   Int // paise, tax-exclusive
+  unit        String  @default("pcs")
+  taxRatePct  Float   @default(18) // GST % (0/5/12/18/28)
+  isService   Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([businessId])
+}
+
+model Invoice {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+
+  invoiceNumber String? // assigned on finalize (e.g. INV-0001); null while DRAFT
+  status        InvoiceStatus @default(DRAFT)
+  currency      String        @default("INR")
+
+  issueDate DateTime @default(now())
+  dueDate   DateTime
+
+  // Place of supply for this invoice (customer state); drives CGST/SGST vs IGST
+  placeOfSupplyStateCode String
+
+  // Totals in paise
+  subtotal      Int @default(0) // sum of line subtotals after discount, pre-tax
+  discountTotal Int @default(0)
+  cgstTotal     Int @default(0)
+  sgstTotal     Int @default(0)
+  igstTotal     Int @default(0)
+  taxTotal      Int @default(0)
+  grandTotal    Int @default(0)
+  amountPaid    Int @default(0)
+  amountDue     Int @default(0)
+
+  notes String?
+  terms String?
+
+  publicToken String    @unique @default(cuid()) // unguessable public link id
+  sentAt      DateTime?
+  viewedAt    DateTime?
+  paidAt      DateTime?
+
+  lineItems InvoiceLineItem[]
+  payments  Payment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, invoiceNumber])
+  @@index([businessId])
+  @@index([customerId])
+}
+
+model InvoiceLineItem {
+  id        String  @id @default(cuid())
+  invoiceId String
+  invoice   Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  itemId    String? // reference to catalog item at creation time (nullable)
+
+  // Snapshotted fields so later catalog edits don't mutate historical invoices
+  name        String
+  description String?
+  hsnSac      String?
+  quantity    Float   @default(1)
+  unit        String  @default("pcs")
+  unitPrice   Int // paise, tax-exclusive
+  discountPct Float   @default(0)
+  taxRatePct  Float   @default(18)
+
+  // Computed amounts (paise)
+  lineSubtotal Int // (unitPrice * qty) - discount, pre-tax
+  cgst         Int @default(0)
+  sgst         Int @default(0)
+  igst         Int @default(0)
+  lineTotal    Int // lineSubtotal + taxes
+
+  createdAt DateTime @default(now())
+
+  @@index([invoiceId])
+}
+
+model Payment {
+  id        String  @id @default(cuid())
+  invoiceId String
+  invoice   Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  amount Int // paise
+  method PaymentMethod @default(RAZORPAY)
+  status PaymentStatus @default(CAPTURED)
+
+  razorpayOrderId   String?
+  razorpayPaymentId String? @unique
+
+  paidAt DateTime @default(now())
+  notes  String?
+
+  createdAt DateTime @default(now())
+
+  @@index([invoiceId])
+}
